@@ -652,8 +652,20 @@ pub(crate) const LITE_LAYOUT: i32 = 4;
 /// layouts are redone: the code stays, the menu, its chooser and
 /// controllers leave it out, and a saved 2-Deck Basic opens 2-Deck.
 pub(crate) const LITE_OFFERED: bool = false;
+/// 4-Deck Compact: decks 1 and 2 in full either side of the mixer, slim
+/// decks 3 and 4 under them (compact.slint).
+pub(crate) const COMPACT_LAYOUT: i32 = 5;
+/// 4-Deck Grid: four equal decks in two rows, each with its own
+/// waveform (grid.slint).
+pub(crate) const GRID_LAYOUT: i32 = 6;
 /// The last layout the menu and controllers can pick.
-const LAST_LAYOUT: i32 = LITE_LAYOUT;
+const LAST_LAYOUT: i32 = GRID_LAYOUT;
+
+/// Whether `layout` shows all four decks: 4-Deck, 4-Deck Compact and
+/// 4-Deck Grid.
+pub(crate) fn shows_four_decks(layout: i32) -> bool {
+    layout == FOUR_DECK_LAYOUT || layout == COMPACT_LAYOUT || layout == GRID_LAYOUT
+}
 
 /// Whether `layout` is one the menu and controllers offer: Prep and
 /// 2-Deck Basic only while they are offered.
@@ -985,14 +997,16 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
             EventResult::Propagate
         });
     }
-    // 2-Deck, Player, 4-Deck, Prep or 2-Deck Basic, as last picked.
+    // 2-Deck, Player, 4-Deck, Prep, 2-Deck Basic, 4-Deck Compact or 4-Deck
+    // Grid, as last picked.
     app.global::<PrepUi>().set_offered(PREP_OFFERED);
     // A layout no longer offered (Prep or 2-Deck Basic, while hidden) opens
     // 2-Deck.
     let layout = settings::number("layout", 0.0) as i32;
     app.set_layout(if layout_offered(layout) { layout } else { 0 });
     // `[Skin],layout` lets controllers and the tour set it by number: 0
-    // 2-Deck, 1 Player, 2 4-Deck, 3 Prep, 4 2-Deck Basic. Pressed as a
+    // 2-Deck, 1 Player, 2 4-Deck, 3 Prep, 4 2-Deck Basic, 5 4-Deck
+    // Compact, 6 4-Deck Grid. Pressed as a
     // toggle, it goes between 2-Deck and Player.
     let layout_control = registry.create(
         "[Skin]",
@@ -1012,7 +1026,7 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
     let layers =
         opendj_controllers::LAYER_KEYS.map(|k| registry.toggle(opendj_controllers::LAYER_GROUP, k));
     let reset_layers = move |layout: i32| {
-        if layout != FOUR_DECK_LAYOUT {
+        if !shows_four_decks(layout) {
             layers.iter().for_each(|l| l.set_bool(false));
         }
     };
@@ -1025,6 +1039,10 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
     // The FX bar, likewise.
     app.set_fx_bar_visible(settings::flag("fx_bar_visible", true));
     app.on_fx_bar_visible_changed(|on| settings::set("fx_bar_visible", serde_json::json!(on)));
+    // 4-Deck Compact's mixer: 0 "2+2", 1 "4".
+    let compact_mixer = app.global::<CompactMixer>();
+    compact_mixer.set_mixer(settings::number("compact_mixer", 0.0).clamp(0.0, 1.0) as i32);
+    compact_mixer.on_changed_mixer(|m| settings::set("compact_mixer", serde_json::json!(m)));
     // The pad grid in the decks (the PADS button), likewise.
     app.set_pads_visible(settings::flag("pads_visible", true));
     app.on_pads_visible_changed(|on| settings::set("pads_visible", serde_json::json!(on)));
@@ -2266,6 +2284,11 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
         opendj_control::Behavior::Toggle,
     );
     let xfader_version = Cell::new(xfader_enabled.version());
+    // Each FX unit's Trails, remembered for next time however it changed.
+    let trails: Vec<_> = (1..=opendj_engine::NUM_EFFECT_UNITS)
+        .filter_map(|u| registry.get(&format!("[EffectRack1_EffectUnit{u}]"), "trails"))
+        .collect();
+    let trails_version = Cell::new(trails.iter().map(|c| c.version() as u64).sum::<u64>());
     // The big browser (the button above the browser), also from a controller
     // as Mixxx's `[Skin],show_maximized_library`.
     let big_browser = registry.toggle("[Skin]", "show_maximized_library");
@@ -2363,6 +2386,17 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
                 let on = xfader_enabled.get_bool();
                 if settings::flag("xfader_enabled", true) != on {
                     settings::set("xfader_enabled", serde_json::json!(on));
+                }
+            }
+            let version = trails.iter().map(|c| c.version() as u64).sum::<u64>();
+            if trails_version.replace(version) != version {
+                let on: Vec<usize> = (1..)
+                    .zip(&trails)
+                    .filter(|(_, c)| c.get_bool())
+                    .map(|(u, _)| u)
+                    .collect();
+                if prefs::fx_trails() != on {
+                    settings::set("fx_trails", serde_json::json!(on));
                 }
             }
             // The newest alert shows for a while; a click closes it.
@@ -2575,7 +2609,7 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
             let camelot = app.global::<KeyNotation>().get_camelot();
             let mut b = browser.borrow_mut();
             b.set_camelot(camelot);
-            b.set_decks_shown(if app.get_layout() == FOUR_DECK_LAYOUT {
+            b.set_decks_shown(if shows_four_decks(app.get_layout()) {
                 4
             } else {
                 2
